@@ -21,9 +21,11 @@ interface SafeImageProps {
  * `<Image>` an toàn cho mọi URL ảnh do quản trị viên nhập tay hoặc tải lên.
  *
  * - URL ngoài (`external`): render thẻ `<img>` thuần để không crash `next/image`.
- * - URL Supabase Storage (`remote`): dùng `unoptimized` để tải thẳng từ CDN
- *   Supabase (tránh lỗi 402/502 hoặc timeout từ bộ tối ưu `/_next/image`), kèm
- *   tự động fallback sang `<img>` thuần nếu có lỗi phát sinh.
+ * - URL Supabase Storage (`remote`): đi qua bộ tối ưu `/_next/image` để resize
+ *   theo `sizes` và nén AVIF/WebP. Ảnh đã tối ưu được cache phía Vercel, nên
+ *   Supabase chỉ bị tải ảnh gốc một lần cho mỗi kích thước thay vì mỗi lượt
+ *   xem (giảm mạnh cached egress). Nếu bộ tối ưu lỗi thì tự fallback sang
+ *   `<img>` thuần.
  * - Đường dẫn nội bộ (`local`): đi qua `next/image` như bình thường.
  */
 export function SafeImage({
@@ -72,8 +74,8 @@ export function SafeImage({
       width={fill ? undefined : width}
       height={fill ? undefined : height}
       sizes={sizes}
+      quality={78}
       priority={priority}
-      unoptimized={kind === "remote"}
       loading={priority ? "eager" : "lazy"}
       decoding="async"
       fetchPriority={priority ? "high" : "auto"}

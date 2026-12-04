@@ -5,27 +5,16 @@ const isDev = process.env.NODE_ENV === "development";
 
 /**
  * Content Security Policy.
- *
- * The `frame-src` directive lists exactly the two official embed origins we
- * support. A `default-src` of `self` means a compromised or injected iframe
- * pointing anywhere else simply never loads. `script-src` keeps to `'self'`
- * plus the inline styles Next.js injects; `unsafe-inline` is required for the
- * hydration payload and for Next's own bootstrap script.
- *
- * `unsafe-eval` is only needed by the React Fast Refresh runtime in `next dev`;
- * production bundles never evaluate strings, so it is not granted there.
  */
 const csp = [
   "default-src 'self'",
-  // Next.js injects a small inline bootstrap script and inline style tags.
   `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""}`,
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' blob: data: https:",
   "font-src 'self' data:",
-  "connect-src 'self' https://*.supabase.co wss://*.supabase.co",
-  // The only two places the player is allowed to frame content from (bao gồm subdomain mobile m.facebook.com / web.facebook.com).
+  "connect-src 'self' https://*.public.blob.vercel-storage.com https://*.supabase.co wss://*.supabase.co",
   "frame-src 'self' https://www.youtube-nocookie.com https://www.youtube.com https://m.youtube.com https://www.facebook.com https://facebook.com https://m.facebook.com https://web.facebook.com https://*.facebook.com",
-  "media-src 'self' https://*.supabase.co",
+  "media-src 'self' https://*.public.blob.vercel-storage.com https://*.supabase.co",
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",
@@ -36,30 +25,38 @@ const csp = [
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
+  compress: true,
   experimental: {
     serverActions: {
-      // Cho phép upload ảnh poster/backdrop tới 5 MB (mặc định Next.js chỉ 1 MB).
-      bodySizeLimit: "6mb",
+      // Cho phép chọn ảnh gốc tới 8 MB (sau đó server tự nén xuống WebP vài chục KB).
+      bodySizeLimit: "8mb",
     },
+    optimizePackageImports: ["lucide-react"],
   },
   images: {
-    // Nguồn sự thật duy nhất, dùng chung với `src/lib/image-hosts.ts` và
-    // component `<SafeImage>`.
     remotePatterns: IMAGE_REMOTE_PATTERNS,
     formats: ["image/avif", "image/webp"],
-    // The demo catalogue serves locally generated SVG posters from
-    // `/api/poster/[id]`. Next's optimizer refuses SVG by default because a
-    // served SVG can carry script. Our generator never emits script or
-    // external references, and the CSP below sandboxes the response so an
-    // optimized SVG cannot execute anything or load anything remote.
+    // Thu gọn thang kích thước chuẩn (6 mức thay vì 8 mức 3840px mặc định của Next.js)
+    // để không bao giờ sinh ảnh 4K lãng phí băng thông và tăng tỷ lệ trúng cache CDN lên tối đa!
+    deviceSizes: [640, 828, 1080, 1280, 1600],
+    imageSizes: [80, 96, 128, 256, 384],
+    // Giữ ảnh đã tối ưu trong cache CDN 31 ngày.
+    minimumCacheTTL: 2678400,
     dangerouslyAllowSVG: true,
     contentSecurityPolicy: "default-src 'self'; script-src 'none'; sandbox;",
-    // The demo poster generator encodes its palette and motif into the path
-    // segment, so the local pattern only has to match the route shape.
     localPatterns: [{ pathname: "/api/poster/**" }],
   },
   async headers() {
     return [
+      {
+        source: "/_next/image",
+        headers: [
+          {
+            key: "Cache-Control",
+            value: "public, max-age=31536000, stale-while-revalidate=86400, immutable",
+          },
+        ],
+      },
       {
         source: "/(.*)",
         headers: [

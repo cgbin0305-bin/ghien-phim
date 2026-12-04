@@ -38,6 +38,14 @@ function formatMotChutHttpError(status: number, body: Record<string, unknown>, r
   return apiMessage || `Một Chút trả về lỗi HTTP ${status}.`;
 }
 
+const MOTCHUT_FETCH_HEADERS = {
+  "Content-Type": "application/json",
+  Origin: "https://motchutphim.com",
+  Referer: "https://motchutphim.com/contribute",
+  "User-Agent":
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+};
+
 export async function getMotChutConfigStatusAction(): Promise<{ hasEnvCode: boolean }> {
   if (!isDemoMode) {
     await requireAdmin();
@@ -67,7 +75,7 @@ export async function getMotChutMineAction(
   try {
     const res = await fetch(`${MOTCHUT_API_BASE}?view=mine`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: MOTCHUT_FETCH_HEADERS,
       body: JSON.stringify({ code }),
       cache: "no-store",
       signal: AbortSignal.timeout(15_000),
@@ -121,7 +129,7 @@ export async function submitToMotChutAction(
   try {
     const res = await fetch(`${MOTCHUT_API_BASE}?view=submit`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: MOTCHUT_FETCH_HEADERS,
       body: JSON.stringify(validated.payload),
       cache: "no-store",
       signal: AbortSignal.timeout(15_000),

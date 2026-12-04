@@ -43,19 +43,19 @@ export default async function AdminLoginPage() {
               <div className="rounded-md border border-gold-500/35 bg-gold-500/[0.08] px-4 py-3">
                 <p className="text-sm font-medium text-gold-100">Chưa cấu hình backend</p>
                 <p className="mt-1.5 text-xs leading-relaxed text-parchment-300/85">
-                  Ứng dụng đang chạy ở chế độ demo vì chưa có biến môi trường Supabase. Bạn có thể
-                  xem và thử các màn hình quản trị, nhưng mọi thao tác lưu sẽ không được ghi vào cơ
-                  sở dữ liệu.
+                  Ứng dụng đang chạy ở chế độ demo vì chưa có biến môi trường cơ sở dữ liệu
+                  (<code className="rounded bg-ink-800 px-1 py-0.5 text-xs text-gold-200">DATABASE_URL</code>).
+                  Bạn có thể xem thử các màn hình quản trị, nhưng mọi thao tác lưu sẽ không ghi vào DB.
                 </p>
               </div>
               <p className="text-xs leading-relaxed text-parchment-300/80">
-                Để đăng nhập thật, hãy tạo dự án Supabase, chạy các migration trong thư mục{" "}
+                Để chạy thật trên Vercel, hãy kết nối Neon Postgres trên Vercel Marketplace (tự sinh{" "}
                 <code className="rounded bg-ink-800 px-1 py-0.5 text-xs text-gold-200">
-                  supabase/migrations
-                </code>{" "}
-                và điền{" "}
+                  DATABASE_URL
+                </code>
+                ), sau đó chạy{" "}
                 <code className="rounded bg-ink-800 px-1 py-0.5 text-xs text-gold-200">
-                  .env.local
+                  npm run db:setup
                 </code>
                 .
               </p>

@@ -68,6 +68,11 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
+  const blobStoreId = process.env.BLOB_STORE_ID?.trim();
+  const blobOrigin = blobStoreId
+    ? `https://${blobStoreId.replace(/^store_/i, "").toLowerCase()}.public.blob.vercel-storage.com`
+    : null;
+
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   let supabaseOrigin: string | null = null;
   if (supabaseUrl) {
@@ -81,6 +86,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="vi" className={`${serif.variable} ${sans.variable}`} suppressHydrationWarning>
       <head>
+        {blobOrigin && <link rel="preconnect" href={blobOrigin} crossOrigin="anonymous" />}
         {supabaseOrigin && <link rel="preconnect" href={supabaseOrigin} crossOrigin="anonymous" />}
         <link rel="preconnect" href="https://www.youtube-nocookie.com" />
         <link rel="preconnect" href="https://www.facebook.com" />

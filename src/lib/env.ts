@@ -1,12 +1,10 @@
 /**
  * Runtime configuration detection.
  *
- * The app has two data backends:
- *  - `supabase`: production mode, real Postgres + Auth + Storage.
- *  - `demo`: in-memory seed data used when no credentials are configured.
- *
- * Demo mode is always explicit in the UI (a banner + `data-mode` attribute), and
- * demo data is never written back to production tables.
+ * The app supports three data backends in priority order:
+ *  1. `postgres` (Vercel / Neon Postgres via `DATABASE_URL` or `POSTGRES_URL`) — fastest, recommended.
+ *  2. `supabase` (legacy fallback when only `NEXT_PUBLIC_SUPABASE_URL` + `NEXT_PUBLIC_SUPABASE_ANON_KEY` are set).
+ *  3. `demo` (in-memory seed data when no database credentials are configured).
  */
 
 export const SITE_TIMEZONE = "Asia/Ho_Chi_Minh";
@@ -16,11 +14,41 @@ function clean(value: string | undefined): string | undefined {
   return trimmed && trimmed.length > 0 ? trimmed : undefined;
 }
 
+/**
+ * Chuỗi kết nối Postgres trên Vercel Marketplace (Neon / Prisma Postgres / Vercel Postgres).
+ * Đọc động từ `process.env` để các bài kiểm thử có thể thay đổi biến môi trường lúc runtime.
+ */
+export function getDatabaseUrl(): string | undefined {
+  return (
+    clean(process.env.NEON_DATABASE_URL) ||
+    clean(process.env.NEON_POSTGRES_URL) ||
+    clean(process.env.DATABASE_URL_POOLED) ||
+    clean(process.env.DATABASE_URL) ||
+    clean(process.env.POSTGRES_URL) ||
+    clean(process.env.POSTGRES_PRISMA_URL)
+  );
+}
+
+/** Chuỗi kết nối trực tiếp không qua pooler (ưu tiên cho script migration). */
+export function getDirectDatabaseUrl(): string | undefined {
+  return (
+    clean(process.env.NEON_DATABASE_URL_UNPOOLED) ||
+    clean(process.env.NEON_POSTGRES_URL_NON_POOLING) ||
+    clean(process.env.DATABASE_URL_UNPOOLED) ||
+    clean(process.env.POSTGRES_URL_NON_POOLING) ||
+    getDatabaseUrl()
+  );
+}
+
 const supabaseUrl = clean(process.env.NEXT_PUBLIC_SUPABASE_URL);
 const supabaseAnonKey = clean(process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
 const serviceRoleKey = clean(process.env.SUPABASE_SERVICE_ROLE_KEY);
 
+export const hasPostgresConfig = Boolean(getDatabaseUrl());
+
 export const hasSupabaseConfig = Boolean(supabaseUrl && supabaseAnonKey);
+
+export const hasDatabaseConfig = hasPostgresConfig || hasSupabaseConfig;
 
 export const hasServiceRoleKey = Boolean(serviceRoleKey);
 
@@ -30,27 +58,29 @@ export const siteConfig = {
   serviceRoleKey,
 };
 
-export type DataMode = "supabase" | "demo";
+export type DataMode = "postgres" | "supabase" | "demo";
 
 export function getDataMode(): DataMode {
-  return hasSupabaseConfig ? "supabase" : "demo";
+  if (getDatabaseUrl()) return "postgres";
+  if (clean(process.env.NEXT_PUBLIC_SUPABASE_URL) && clean(process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY)) {
+    return "supabase";
+  }
+  return "demo";
 }
 
-export const isDemoMode = !hasSupabaseConfig;
+export const isDemoMode = !hasDatabaseConfig;
 
 /**
  * Lấy URL gốc chuẩn của website một cách an toàn tuyệt đối.
- * - Tự động bổ sung `https://` nếu người dùng chỉ nhập domain (ví dụ: `ghien-phim.vercel.app`).
- * - Tự động nhận diện domain Vercel cấp nếu người dùng chưa cài đặt `NEXT_PUBLIC_SITE_URL`.
- * - Luôn trả về URL hợp lệ, không bao giờ văng ngoại lệ Invalid URL làm sập build.
  */
 export function getSiteUrl(): string {
   const customUrl = clean(process.env.NEXT_PUBLIC_SITE_URL);
   if (customUrl) {
     try {
-      const normalized = customUrl.startsWith("http://") || customUrl.startsWith("https://")
-        ? customUrl
-        : `https://${customUrl}`;
+      const normalized =
+        customUrl.startsWith("http://") || customUrl.startsWith("https://")
+          ? customUrl
+          : `https://${customUrl}`;
       return new URL(normalized).origin;
     } catch {
       // Bỏ qua nếu giá trị chuỗi không phân tích được
@@ -64,9 +94,10 @@ export function getSiteUrl(): string {
 
   if (vercelUrl) {
     try {
-      const normalized = vercelUrl.startsWith("http://") || vercelUrl.startsWith("https://")
-        ? vercelUrl
-        : `https://${vercelUrl}`;
+      const normalized =
+        vercelUrl.startsWith("http://") || vercelUrl.startsWith("https://")
+          ? vercelUrl
+          : `https://${vercelUrl}`;
       return new URL(normalized).origin;
     } catch {
       // Bỏ qua

@@ -18,6 +18,7 @@ import {
 } from "@/components/ui/select";
 import { useToast } from "@/components/ui/toast";
 import { SubmitButton } from "@/components/admin/submit-button";
+import { ImageUploadField } from "@/components/admin/image-upload-field";
 import { MarkdownContent } from "@/components/movie/markdown-content";
 import { slugify } from "@/lib/slug";
 import { cn } from "@/lib/utils";
@@ -259,13 +260,18 @@ export function PostForm({
             </p>
           </div>
 
-          <div className="space-y-1.5">
-            <Label htmlFor="post-cover">URL ảnh bìa</Label>
-            <Input id="post-cover" placeholder="https://…" {...register("coverImageUrl")} />
-            {errors.coverImageUrl && (
-              <p className="text-xs text-rouge-300">{errors.coverImageUrl.message}</p>
-            )}
-          </div>
+          <ImageUploadField
+            id="post-cover"
+            label="URL ảnh bìa bài viết"
+            hint="Bấm Tải lên để tự động thu gọn 1280×720 WebP nhẹ (~50 KB) lên Vercel Blob."
+            registration={register("coverImageUrl")}
+            value={watch("coverImageUrl") ?? ""}
+            onUploaded={(url) => setValue("coverImageUrl", url, { shouldDirty: true })}
+            error={errors.coverImageUrl?.message}
+            aspect="16/9"
+            preset="cover"
+            className="sm:col-span-2"
+          />
 
           <div className="space-y-1.5 sm:col-span-2">
             <Label htmlFor="post-excerpt">Tóm tắt</Label>

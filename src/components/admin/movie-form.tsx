@@ -516,24 +516,26 @@ export function MovieForm({
         <ImageUploadField
           id="posterUrl"
           label="URL poster (ảnh ngang)"
-          hint="Ảnh bìa ngang tỷ lệ 16:9 — hiện ở ô ảnh trên trang phim, trong danh sách phim và các khối gợi ý. Bấm “Tải lên” để không phải tự dán URL."
+          hint="Ảnh thẻ ngang 16:9 — tự động thu gọn chuẩn 960×540 WebP siêu nhẹ (~30–65 KB) lên Vercel Blob."
           registration={register("posterUrl")}
           value={watch("posterUrl") ?? ""}
           onUploaded={(url) => setValue("posterUrl", url, { shouldDirty: true })}
           error={errors.posterUrl?.message}
           aspect="16/9"
+          preset="poster"
           className="sm:col-span-2"
         />
 
         <ImageUploadField
           id="backdropUrl"
           label="URL backdrop (ảnh nền ngang)"
-          hint="Ảnh nền ngang tỷ lệ 16:9 — làm ảnh bìa lớn phía sau tiêu đề ở đầu trang phim và trang chủ. Có thể bỏ trống nếu chưa có."
+          hint="Ảnh nền lớn 16:9 — tự động tối ưu 1600×900 WebP sắc nét (~70–150 KB) cho đầu trang phim & trang chủ."
           registration={register("backdropUrl")}
           value={watch("backdropUrl") ?? ""}
           onUploaded={(url) => setValue("backdropUrl", url, { shouldDirty: true })}
           error={errors.backdropUrl?.message}
           aspect="16/9"
+          preset="backdrop"
           className="sm:col-span-2"
         />
       </Section>

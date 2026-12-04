@@ -1,8 +1,8 @@
 import "server-only";
 import { cache } from "react";
 import { cookies } from "next/headers";
-import { createClient } from "@/lib/supabase/server";
-import { hasSupabaseConfig } from "@/lib/env";
+import { getDataMode } from "@/lib/env";
+import { ADMIN_SESSION_COOKIE, verifyAdminToken } from "@/lib/auth-token";
 
 export interface AdminSession {
   userId: string;
@@ -30,7 +30,7 @@ export function clearAdminSessionCache(): void {
   sessionCache.clear();
 }
 
-async function getAuthCookieFingerprint(): Promise<string | null> {
+async function getSupabaseCookieFingerprint(): Promise<string | null> {
   try {
     const store = await cookies();
     const authCookies = store
@@ -45,18 +45,34 @@ async function getAuthCookieFingerprint(): Promise<string | null> {
 }
 
 /**
- * Resolves the current admin session.
- *
- * Dùng 2 lớp tối ưu để điều hướng trong Admin phản hồi tức thì:
- *  1. `React.cache(...)` gộp mọi lời gọi trùng trong cùng một lượt render RSC.
- *  2. Cache bộ nhớ ngắn hạn (45s) gắn chặt với fingerprint cookie phiên hiện tại,
- *     giúp cắt bỏ 2 vòng gọi mạng `auth.getUser()` + `profiles` (~300–500ms)
- *     mỗi khi Admin chuyển qua lại giữa các tab quản trị.
+ * Xác định phiên quản trị hiện tại:
+ *  - Ở chế độ `postgres` (Vercel / Neon): Xác minh chữ ký HMAC của cookie `gp_admin_session`
+ *    ngay trong bộ nhớ (~0ms, 0 kết nối mạng!).
+ *  - Ở chế độ `supabase` (legacy): Giữ nguyên cơ chế đọc Supabase Auth + cache 45s.
  */
 export const getAdminSession = cache(async (): Promise<AdminSession | null> => {
-  if (!hasSupabaseConfig) return null;
+  const mode = getDataMode();
+  if (mode === "demo") return null;
 
-  const fingerprint = await getAuthCookieFingerprint();
+  if (mode === "postgres") {
+    try {
+      const store = await cookies();
+      const raw = store.get(ADMIN_SESSION_COOKIE)?.value;
+      const verified = verifyAdminToken(raw);
+      if (!verified || verified.role !== "admin") return null;
+      return {
+        userId: verified.sub,
+        email: verified.email,
+        displayName: verified.name,
+        role: "admin",
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  // Fallback legacy: Supabase Auth
+  const fingerprint = await getSupabaseCookieFingerprint();
   if (!fingerprint) return null;
 
   const now = Date.now();
@@ -65,6 +81,7 @@ export const getAdminSession = cache(async (): Promise<AdminSession | null> => {
     return cached.session;
   }
 
+  const { createClient } = await import("@/lib/supabase/server");
   const supabase = await createClient();
   const {
     data: { user },
@@ -100,7 +117,6 @@ export const getAdminSession = cache(async (): Promise<AdminSession | null> => {
     role: "admin",
   };
 
-  // Giới hạn kích thước map tránh phình bộ nhớ
   if (sessionCache.size > 100) {
     sessionCache.clear();
   }

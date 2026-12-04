@@ -3,7 +3,10 @@
 import * as React from "react";
 import { ImageUp, Loader2, X } from "lucide-react";
 import type { UseFormRegisterReturn } from "react-hook-form";
-import { uploadImageAction } from "@/app/admin/(panel)/media/actions";
+import {
+  uploadImageAction,
+  type ImageUploadPreset,
+} from "@/app/admin/(panel)/media/actions";
 import { Button } from "@/components/ui/button";
 import { SafeImage } from "@/components/ui/safe-image";
 import { cn } from "@/lib/utils";
@@ -17,12 +20,7 @@ interface ImageUploadFieldProps {
   hint?: string;
   /** `id` của ô nhập (dùng cho `<label htmlFor>`). */
   id: string;
-  /**
-   * Props từ `register()` của React Hook Form.
-   *
-   * Bỏ trống nếu form cha đã có sẵn ô nhập cho field này — khi đó component
-   * chỉ hiện nút tải lên, tránh đăng ký trùng một field trong RHF.
-   */
+  /** Props từ `register()` của React Hook Form. */
   registration?: Registration;
   /** URL hiện tại. */
   value: string;
@@ -31,10 +29,10 @@ interface ImageUploadFieldProps {
   /** Lỗi validate từ form cha. */
   error?: string;
   /** Tỉ lệ khung xem trước (width/height). */
-  aspect?: "16/9" | "square";  /**
-   * `false` khi form cha đã có sẵn ô nhập cho field này — component chỉ hiện
-   * nút tải lên và khung xem trước.
-   */
+  aspect?: "16/9" | "square";
+  /** Chế độ resize & nén tối ưu trên server (`poster` | `backdrop` | `cover` | `logo` | `qr`). */
+  preset?: ImageUploadPreset;
+  /** `false` khi form cha đã có sẵn ô nhập cho field này. */
   showInput?: boolean;
   className?: string;
 }
@@ -45,14 +43,44 @@ const ASPECT_CLASS: Record<NonNullable<ImageUploadFieldProps["aspect"]>, string>
 };
 
 /**
- * Ô nhập ảnh kèm nút tải lên trực tiếp.
- *
- * Admin thường không biết URL ảnh công khai của file trong Supabase Storage —
- * chỉ biết "trang quản trị" của Supabase. Nút tải lên giải quyết đúng chỗ đó:
- * chọn file, ảnh được upload vào bucket `media`, URL công khai được điền thẳng
- * vào ô. URL kết quả luôn trỏ tới `*.supabase.co` nên `next/image` tối ưu được
- * và không bao giờ gặp lỗi "hostname is not configured".
+ * Resize sơ bộ trên trình duyệt bằng Canvas nếu người dùng chọn ảnh quá lớn (> 2.5 MB),
+ * giúp tốc độ gửi lên Server nhanh gấp 5–10 lần trên mạng yếu và không bao giờ chạm trần
+ * payload của Vercel Serverless Function, sau đó Server vẫn dùng `sharp` nén chuẩn WebP!
  */
+async function preCompressOnClientIfHuge(file: File, maxDim = 2200): Promise<File> {
+  if (typeof window === "undefined" || file.size < 2.2 * 1024 * 1024) {
+    return file;
+  }
+  try {
+    const bitmap = await createImageBitmap(file);
+    const { width, height } = bitmap;
+    const scale = Math.min(1, maxDim / Math.max(width, height));
+    const targetW = Math.max(1, Math.round(width * scale));
+    const targetH = Math.max(1, Math.round(height * scale));
+
+    const canvas = document.createElement("canvas");
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      bitmap.close();
+      return file;
+    }
+    ctx.drawImage(bitmap, 0, 0, targetW, targetH);
+    bitmap.close();
+
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, "image/webp", 0.88),
+    );
+    if (!blob || blob.size >= file.size) return file;
+
+    const baseName = file.name.replace(/\.[^.]+$/, "");
+    return new File([blob], `${baseName}.webp`, { type: "image/webp" });
+  } catch {
+    return file;
+  }
+}
+
 export function ImageUploadField({
   label,
   hint,
@@ -62,32 +90,40 @@ export function ImageUploadField({
   onUploaded,
   error,
   aspect = "16/9",
+  preset,
   showInput = true,
   className,
 }: ImageUploadFieldProps) {
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = React.useState(false);
   const [uploadError, setUploadError] = React.useState<string | null>(null);
+  const [sizeBadge, setSizeBadge] = React.useState<number | null>(null);
 
-  async function handleFile(file: File) {
+  const resolvedPreset: ImageUploadPreset =
+    preset ?? (aspect === "square" ? "logo" : "backdrop");
+
+  async function handleFile(rawFile: File) {
     setUploadError(null);
+    setSizeBadge(null);
     setUploading(true);
 
-    const formData = new FormData();
-    formData.set("file", file);
-
     try {
+      const preparedFile = await preCompressOnClientIfHuge(rawFile);
+      const formData = new FormData();
+      formData.set("file", preparedFile);
+      formData.set("preset", resolvedPreset);
+
       const result = await uploadImageAction(formData);
       if (result.error) {
         setUploadError(result.error);
       } else if (result.url) {
         onUploaded(result.url);
+        if (result.sizeKb) setSizeBadge(result.sizeKb);
       }
     } catch {
       setUploadError("Không tải ảnh lên được. Vui lòng thử lại.");
     } finally {
       setUploading(false);
-      // Cho phép chọn lại cùng một file sau khi lỗi.
       if (fileInputRef.current) fileInputRef.current.value = "";
     }
   }
@@ -102,9 +138,6 @@ export function ImageUploadField({
           )}
         >
           {value ? (
-            // `SafeImage` chuẩn hoá URL và tự chọn cách render an toàn, nên
-            // khung xem trước hiện đúng cả khi admin dán link trang quản trị
-            // Supabase thay vì link file.
             <SafeImage src={value} alt="" fill sizes="128px" className="object-cover" />
           ) : (
             <div className="grid h-full place-items-center text-xs text-mist-500">
@@ -125,14 +158,9 @@ export function ImageUploadField({
               <input
                 id={id}
                 type="text"
-                // `name` là bắt buộc: React Hook Form đọc `event.target.name`
-                // để biết field nào cần cập nhật.
                 name={registration?.name}
                 value={value}
                 onChange={(event) => {
-                  // React Hook Form's `onChange` expects the DOM event itself
-                  // (it reads `event.target.value`). Passing a raw string here
-                  // makes it throw on `event.target`.
                   if (registration) registration.onChange(event);
                   else onUploaded(event.target.value);
                 }}
@@ -166,20 +194,30 @@ export function ImageUploadField({
               ) : (
                 <ImageUp aria-hidden="true" />
               )}
-              {uploading ? "Đang tải…" : "Tải lên"}
+              {uploading ? "Đang nén & tải…" : "Tải lên"}
             </Button>
           </div>
 
-          {value && (
-            <button
-              type="button"
-              onClick={() => onUploaded("")}
-              className="inline-flex items-center gap-1 text-xs text-parchment-300/80 transition-colors hover:text-rouge-300"
-            >
-              <X className="size-3" aria-hidden="true" />
-              Xoá ảnh
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-3">
+            {value && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSizeBadge(null);
+                  onUploaded("");
+                }}
+                className="inline-flex items-center gap-1 text-xs text-parchment-300/80 transition-colors hover:text-rouge-300"
+              >
+                <X className="size-3" aria-hidden="true" />
+                Xoá ảnh
+              </button>
+            )}
+            {sizeBadge !== null && (
+              <span className="text-xs text-jade-300">
+                Đã nén WebP chuẩn: {sizeBadge} KB
+              </span>
+            )}
+          </div>
         </div>
       </div>
 

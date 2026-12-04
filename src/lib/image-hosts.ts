@@ -11,6 +11,8 @@
 export const IMAGE_REMOTE_PATTERNS = [
   { protocol: "https" as const, hostname: "**.supabase.co" },
   { protocol: "https" as const, hostname: "**.supabase.in" },
+  // Vercel Blob (store public): https://<store-id>.public.blob.vercel-storage.com/...
+  { protocol: "https" as const, hostname: "**.public.blob.vercel-storage.com" },
   { protocol: "https" as const, hostname: "images.unsplash.com" },
 ];
 
@@ -27,6 +29,8 @@ const ALLOWED_HOST_PATTERNS: RegExp[] = [
   // *.supabase.co / *.supabase.in (bucket storage công khai)
   /^(?:[a-z0-9-]+\.)*supabase\.co$/i,
   /^(?:[a-z0-9-]+\.)*supabase\.in$/i,
+  // Vercel Blob store công khai
+  /^[a-z0-9-]+\.public\.blob\.vercel-storage\.com$/i,
   // nguồn ảnh minh hoạ tĩnh
   /^images\.unsplash\.com$/i,
 ];

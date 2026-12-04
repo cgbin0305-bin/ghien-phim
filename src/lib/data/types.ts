@@ -61,7 +61,7 @@ export interface DashboardStats {
  * Two implementations exist: `demo` (in-memory seed) and `supabase`.
  */
 export interface DataStore {
-  readonly mode: "demo" | "supabase";
+  readonly mode: "demo" | "supabase" | "postgres";
 
   getSettings(): Promise<SiteSettings>;
   updateSettings(patch: Partial<SiteSettings>): Promise<SiteSettings>;

@@ -163,6 +163,26 @@ describe("memoize", () => {
 
     expect(spy).toHaveBeenCalledTimes(1);
   });
+
+  it("hỗ trợ Stale-While-Revalidate (trả ngay bản cũ 0ms và làm mới ngầm)", async () => {
+    vi.useFakeTimers();
+    let version = 1;
+    const spy = vi.fn(async () => `v${version++}`);
+
+    // TTL = 10s, SWR window = 30s
+    const fn = memoize("swr", () => "khoa", spy, 10, 30);
+
+    expect(await fn()).toBe("v1");
+    expect(spy).toHaveBeenCalledTimes(1);
+
+    // Sau 15s (hết TTL 10s nhưng vẫn trong cửa sổ SWR 40s): trả ngay v1 tức thì, đồng thời chạy ngầm lên v2
+    vi.advanceTimersByTime(15_000);
+    expect(await fn()).toBe("v1");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(await fn()).toBe("v2");
+  });
 });
 
 describe("createCachedPublicStore", () => {

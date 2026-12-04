@@ -323,12 +323,13 @@ export function SettingsForm({
             <ImageUploadField
               id="donateQrUpload"
               label="Hoặc tải ảnh mã QR từ máy tính lên"
-              hint="Bạn có thể tải trực tiếp ảnh QR ngân hàng/ví điện tử từ máy tính lên Supabase Storage."
+              hint="Tải trực tiếp ảnh QR ngân hàng/ví điện tử lên Vercel Blob (tự nén WebP sắc nét ~20 KB)."
               value={watch("donateQrImageUrl") ?? ""}
               onUploaded={(url) =>
                 setValue("donateQrImageUrl", url, { shouldDirty: true })
               }
               aspect="square"
+              preset="qr"
               showInput={false}
               className="mt-2"
             />
@@ -360,10 +361,11 @@ export function SettingsForm({
             <ImageUploadField
               id="logoUpload"
               label="Hoặc tải logo lên"
-              hint="Tải ảnh lên Supabase Storage và tự điền URL — không phải copy link từ trang quản trị Supabase."
+              hint="Tải ảnh logo lên Vercel Blob (tự giữ nền trong suốt, nén tối ưu 512px WebP)."
               value={watch("logoUrl") ?? ""}
               onUploaded={(url) => setValue("logoUrl", url, { shouldDirty: true })}
               aspect="square"
+              preset="logo"
               showInput={false}
               className="mt-2"
             />

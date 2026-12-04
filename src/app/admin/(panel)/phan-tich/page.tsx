@@ -1,6 +1,5 @@
 import { getStore } from "@/lib/data";
-import { hasSupabaseConfig } from "@/lib/env";
-import { createClient } from "@/lib/supabase/server";
+import { getDataMode } from "@/lib/env";
 import { AnalyticsDashboard } from "@/components/admin/analytics-dashboard";
 import type { LinkCheckResult } from "@/config/mockAnalyticsData";
 
@@ -12,14 +11,85 @@ export const metadata = {
 
 /**
  * Nạp toàn bộ link tập phim để quét sức khỏe link:
- * - Khi dùng Supabase: gom thành 2 truy vấn phẳng song song (`movies` + `episodes` lồng `video_sources`)
- *   thay vì N+1 (`2N + 1` truy vấn theo từng phim), giúp mở rộng mượt mà kể cả khi có hàng trăm phim.
- * - Khi ở chế độ demo: đọc từ demo store trong RAM.
+ * - Chế độ `postgres` (Vercel / Neon): Nạp toàn bộ bằng ĐÚNG 1 CÂU SQL JOIN phẳng!
+ * - Chế độ `supabase` (legacy): 2 truy vấn phẳng song song.
+ * - Chế độ `demo`: Đọc từ demo store trong RAM.
  */
 async function loadRealLinksForHealthCheck(): Promise<LinkCheckResult[]> {
   const realLinks: LinkCheckResult[] = [];
+  const mode = getDataMode();
 
-  if (hasSupabaseConfig) {
+  if (mode === "postgres") {
+    try {
+      const { queryRows } = await import("@/lib/db/neon");
+      const rows = await queryRows<{
+        movie_id: string;
+        movie_slug: string;
+        movie_title: string;
+        ep_id: string;
+        ep_num: number;
+        ep_title: string;
+        source_id: string;
+        provider: string;
+        source_url: string;
+        label: string | null;
+      }>(`
+        select
+          m.id as movie_id,
+          m.slug as movie_slug,
+          m.title as movie_title,
+          e.id as ep_id,
+          e.episode_number as ep_num,
+          e.title as ep_title,
+          vs.id as source_id,
+          vs.provider,
+          vs.source_url,
+          vs.label
+        from public.video_sources vs
+        join public.episodes e on e.id = vs.episode_id
+        join public.movies m on m.id = e.movie_id
+        order by m.sort_order asc, e.episode_number asc, vs.priority asc
+      `);
+
+      for (const row of rows) {
+        const urls = row.source_url
+          .split(/[\r\n,]+/)
+          .map((u) => u.trim())
+          .filter(Boolean);
+
+        urls.forEach((url, idx) => {
+          const isFacebook =
+            row.provider === "facebook" || /facebook\.com|fb\.watch/i.test(url);
+
+          realLinks.push({
+            id: `${row.ep_id}-${row.source_id}-${idx}`,
+            movieId: row.movie_id,
+            movieSlug: row.movie_slug,
+            movieTitle: row.movie_title,
+            episodeId: row.ep_id,
+            episodeNumber: Number(row.ep_num),
+            episodeTitle: row.ep_title,
+            serverLabel:
+              urls.length > 1
+                ? `${row.label || "Server"} #${idx + 1}`
+                : row.label || (isFacebook ? "Server FB" : "Server YT"),
+            provider: isFacebook ? "facebook" : "youtube",
+            sourceUrl: url,
+            status: "idle",
+            httpCode: null,
+            statusMessage: "Chưa kiểm tra",
+            checkedAt: null,
+          });
+        });
+      }
+      return realLinks;
+    } catch {
+      // Fallback sang getStore bên dưới nếu lỗi
+    }
+  }
+
+  if (mode === "supabase") {
+    const { createClient } = await import("@/lib/supabase/server");
     const client = await createClient();
     const [moviesRes, episodesRes] = await Promise.all([
       client.from("movies").select("id, slug, title").order("sort_order", { ascending: true }),

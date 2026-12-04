@@ -72,4 +72,12 @@ describe("classifyImageSource — sau khi chuẩn hoá", () => {
     expect(isAllowedImageHost("supabase.com")).toBe(false);
     expect(isAllowedImageHost("kzbfxarmuwmcuxvlhlvx.supabase.co")).toBe(true);
   });
+
+  it("ảnh lưu ở Vercel Blob được coi là host hợp lệ", () => {
+    expect(isAllowedImageHost("abc123xyz.public.blob.vercel-storage.com")).toBe(true);
+    expect(isAllowedImageHost("blob.vercel-storage.com")).toBe(false);
+    expect(
+      classifyImageSource("https://abc123xyz.public.blob.vercel-storage.com/media/poster-1.webp"),
+    ).toBe("remote");
+  });
 });

@@ -31,9 +31,15 @@ function makeRequest(cookieNames: string[]) {
 describe("middleware — không gọi Supabase Auth khi không cần", () => {
   const originalUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const originalKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  const originalDbUrl = process.env.DATABASE_URL;
+  const originalDbPooled = process.env.DATABASE_URL_POOLED;
+  const originalPgUrl = process.env.POSTGRES_URL;
 
   beforeEach(() => {
     vi.clearAllMocks();
+    delete process.env.DATABASE_URL;
+    delete process.env.DATABASE_URL_POOLED;
+    delete process.env.POSTGRES_URL;
     process.env.NEXT_PUBLIC_SUPABASE_URL = "https://example.supabase.co";
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "anon-key";
     // `NextResponse.next` cần runtime của Next; thay bằng stub tối giản.
@@ -47,8 +53,18 @@ describe("middleware — không gọi Supabase Auth khi không cần", () => {
   afterEach(() => {
     process.env.NEXT_PUBLIC_SUPABASE_URL = originalUrl;
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = originalKey;
+    process.env.DATABASE_URL = originalDbUrl;
+    process.env.DATABASE_URL_POOLED = originalDbPooled;
+    process.env.POSTGRES_URL = originalPgUrl;
     vi.resetModules();
     vi.doUnmock("next/server");
+  });
+
+  it("khi dùng Vercel / Neon Postgres (DATABASE_URL) thì đi thẳng 0ms kể cả có cookie cũ", async () => {
+    process.env.DATABASE_URL = "postgresql://user:pass@ep-test.ap-southeast-1.aws.neon.tech/neondb";
+    const { middleware } = await import("@/middleware");
+    await middleware(makeRequest(["sb-kzbfxarmuwmcuxvlhlvx-auth-token", "gp_admin_session"]));
+    expect(getUser).not.toHaveBeenCalled();
   });
 
   it("khách vãng lai (không có cookie phiên) không tốn vòng tròn Auth", async () => {

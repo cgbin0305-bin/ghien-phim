@@ -1,11 +1,9 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { isDemoMode } from "@/lib/env";
+import { getDataMode, isDemoMode } from "@/lib/env";
 import { isUuid } from "@/lib/data/uuid";
 import { ttlCacheGet, ttlCacheSet } from "@/lib/data/ttl-cache";
-import { createPublicClient } from "@/lib/supabase/public";
-import { createClient } from "@/lib/supabase/server";
 
 export type ReactionKey = "tuyet_pham" | "dao_huu" | "hong_tap" | "cam_dong";
 
@@ -74,9 +72,7 @@ function normalizeReactions(raw: unknown): ReactionCounts {
 }
 
 /**
- * Đọc số lượt xem và cảm xúc của danh sách phim với cơ chế Graceful Fallback:
- * Nếu cột `views` hoặc `reactions` chưa được thêm vào Supabase, hàm tự động
- * trả về dữ liệu kết hợp từ bộ nhớ đệm mà không bao giờ văng lỗi.
+ * Đọc số lượt xem và cảm xúc của danh sách phim với cache TTL + Graceful Fallback.
  */
 export async function getMoviesCommunityStats(
   movieIds: string[],
@@ -108,15 +104,15 @@ export async function getMoviesCommunityStats(
     } else {
       result[id] = mem
         ? {
-          movieId: id,
-          views: mem.views,
-          reactions: { ...mem.reactions },
-        }
+            movieId: id,
+            views: mem.views,
+            reactions: { ...mem.reactions },
+          }
         : {
-          movieId: id,
-          views: 0,
-          reactions: { ...DEFAULT_REACTIONS },
-        };
+            movieId: id,
+            views: 0,
+            reactions: { ...DEFAULT_REACTIONS },
+          };
 
       if (!isDemoMode && isUuid(id)) {
         missingIds.push(id);
@@ -128,53 +124,57 @@ export async function getMoviesCommunityStats(
     return result;
   }
 
+  const mode = getDataMode();
+
   try {
-    const client = createPublicClient();
-    const { data, error } = await client
-      .from("movies")
-      .select("id, views, reactions")
-      .in("id", missingIds);
+    let rows: Array<{ id: string; views?: number | string | null; reactions?: unknown }> = [];
 
-    if (!error && Array.isArray(data)) {
-      const foundIds = new Set<string>();
-      for (const row of data as unknown as Array<{
-        id: string;
-        views?: number | null;
-        reactions?: unknown;
-      }>) {
-        foundIds.add(row.id);
-        const mem = fallback.statsByMovieId.get(row.id);
-        const dbViews = Math.max(0, Number(row.views) || 0);
-        const dbReactions = normalizeReactions(row.reactions);
+    if (mode === "postgres") {
+      const { queryRows } = await import("@/lib/db/neon");
+      rows = await queryRows<{ id: string; views: number | string | null; reactions: unknown }>(
+        `select id, views, reactions from public.movies where id = any($1::uuid[])`,
+        [missingIds],
+      );
+    } else {
+      const { createPublicClient } = await import("@/lib/supabase/public");
+      const client = createPublicClient();
+      const { data, error } = await client
+        .from("movies")
+        .select("id, views, reactions")
+        .in("id", missingIds);
+      if (error) throw error;
+      rows = (data ?? []) as unknown as typeof rows;
+    }
 
-        const stats: MovieCommunityStats = {
-          movieId: row.id,
-          views: Math.max(dbViews, mem?.views ?? 0),
-          reactions: {
-            tuyet_pham: Math.max(dbReactions.tuyet_pham, mem?.reactions.tuyet_pham ?? 0),
-            dao_huu: Math.max(dbReactions.dao_huu, mem?.reactions.dao_huu ?? 0),
-            hong_tap: Math.max(dbReactions.hong_tap, mem?.reactions.hong_tap ?? 0),
-            cam_dong: Math.max(dbReactions.cam_dong, mem?.reactions.cam_dong ?? 0),
-          },
-        };
-        result[row.id] = stats;
-        ttlCacheSet(`comm-stat:${row.id}`, stats, 60);
-      }
+    const foundIds = new Set<string>();
+    for (const row of rows) {
+      foundIds.add(row.id);
+      const mem = fallback.statsByMovieId.get(row.id);
+      const dbViews = Math.max(0, Number(row.views) || 0);
+      const dbReactions = normalizeReactions(row.reactions);
 
-      for (const id of missingIds) {
-        if (!foundIds.has(id)) {
-          ttlCacheSet(`comm-stat:${id}`, result[id], 60);
-        }
-      }
-    } else if (error) {
-      // Nếu cột views/reactions chưa được thêm vào DB, cache fallback 5 phút để không bắn query lỗi mỗi lần tải trang
-      for (const id of missingIds) {
-        ttlCacheSet(`comm-stat:${id}`, result[id], 300);
+      const stats: MovieCommunityStats = {
+        movieId: row.id,
+        views: Math.max(dbViews, mem?.views ?? 0),
+        reactions: {
+          tuyet_pham: Math.max(dbReactions.tuyet_pham, mem?.reactions.tuyet_pham ?? 0),
+          dao_huu: Math.max(dbReactions.dao_huu, mem?.reactions.dao_huu ?? 0),
+          hong_tap: Math.max(dbReactions.hong_tap, mem?.reactions.hong_tap ?? 0),
+          cam_dong: Math.max(dbReactions.cam_dong, mem?.reactions.cam_dong ?? 0),
+        },
+      };
+      result[row.id] = stats;
+      ttlCacheSet(`comm-stat:${row.id}`, stats, 120);
+    }
+
+    for (const id of missingIds) {
+      if (!foundIds.has(id)) {
+        ttlCacheSet(`comm-stat:${id}`, result[id]!, 120);
       }
     }
   } catch {
     for (const id of missingIds) {
-      ttlCacheSet(`comm-stat:${id}`, result[id], 300);
+      ttlCacheSet(`comm-stat:${id}`, result[id]!, 300);
     }
   }
 
@@ -182,7 +182,7 @@ export async function getMoviesCommunityStats(
 }
 
 /**
- * Tăng +1 lượt xem cho bộ phim (chạy ngầm non-blocking, có try/catch an toàn).
+ * Tăng +1 lượt xem nguyên tử cho bộ phim (1 câu UPDATE ... RETURNING duy nhất trên Postgres).
  */
 export async function incrementMovieViewAction(movieId: string): Promise<{ views: number }> {
   const fallback = getFallbackStore();
@@ -193,15 +193,35 @@ export async function incrementMovieViewAction(movieId: string): Promise<{ views
   };
   current.views += 1;
   fallback.statsByMovieId.set(movieId, current);
-  ttlCacheSet(`comm-stat:${movieId}`, current, 60);
+  ttlCacheSet(`comm-stat:${movieId}`, current, 120);
 
   if (isDemoMode || !isUuid(movieId)) {
     return { views: current.views };
   }
 
+  const mode = getDataMode();
+
   try {
+    if (mode === "postgres") {
+      const { getSql } = await import("@/lib/db/neon");
+      const sql = getSql();
+      const rows = await sql`
+        update public.movies
+        set views = coalesce(views, 0) + 1
+        where id = ${movieId}::uuid
+        returning views
+      `;
+      const dbViews = Number((rows[0] as { views?: number | string } | undefined)?.views ?? 0);
+      if (dbViews > 0) {
+        current.views = Math.max(current.views, dbViews);
+        fallback.statsByMovieId.set(movieId, current);
+        ttlCacheSet(`comm-stat:${movieId}`, current, 120);
+      }
+      return { views: current.views };
+    }
+
+    const { createClient } = await import("@/lib/supabase/server");
     const client = await createClient();
-    // Ưu tiên gọi RPC nếu đã chạy file SQL nâng cấp
     const { data: rpcViews, error: rpcError } = await client.rpc("increment_movie_view", {
       target_movie_id: movieId,
     });
@@ -209,33 +229,18 @@ export async function incrementMovieViewAction(movieId: string): Promise<{ views
     if (!rpcError && typeof rpcViews === "number") {
       current.views = Math.max(current.views, rpcViews);
       fallback.statsByMovieId.set(movieId, current);
-      ttlCacheSet(`comm-stat:${movieId}`, current, 60);
+      ttlCacheSet(`comm-stat:${movieId}`, current, 120);
       return { views: current.views };
     }
-
-    // Fallback thứ 2: đọc và update trực tiếp cột `views` nếu có quyền
-    const { data: row } = await client
-      .from("movies")
-      .select("views")
-      .eq("id", movieId)
-      .maybeSingle();
-
-    if (row && typeof (row as { views?: unknown }).views === "number") {
-      const nextViews = Number((row as { views: number }).views) + 1;
-      await client.from("movies").update({ views: nextViews }).eq("id", movieId);
-      current.views = Math.max(current.views, nextViews);
-      fallback.statsByMovieId.set(movieId, current);
-      ttlCacheSet(`comm-stat:${movieId}`, current, 60);
-    }
   } catch {
-    // Graceful fallback: không báo lỗi nếu DB chưa có cột views / RPC.
+    // Graceful fallback
   }
 
   return { views: current.views };
 }
 
 /**
- * Tăng +1 cảm xúc cổ phong cho bộ phim (chạy ngầm non-blocking, có try/catch an toàn).
+ * Tăng +1 cảm xúc cổ phong nguyên tử bằng `jsonb_set` trong 1 câu SQL duy nhất.
  */
 export async function incrementMovieReactionAction(
   movieId: string,
@@ -254,13 +259,45 @@ export async function incrementMovieReactionAction(
   };
   current.reactions[reactionKey] = (current.reactions[reactionKey] ?? 0) + 1;
   fallback.statsByMovieId.set(movieId, current);
-  ttlCacheSet(`comm-stat:${movieId}`, current, 60);
+  ttlCacheSet(`comm-stat:${movieId}`, current, 120);
 
   if (isDemoMode || !isUuid(movieId)) {
     return { reactions: current.reactions };
   }
 
+  const mode = getDataMode();
+
   try {
+    if (mode === "postgres") {
+      const { getSql } = await import("@/lib/db/neon");
+      const sql = getSql();
+      const rows = await sql`
+        update public.movies
+        set reactions = jsonb_set(
+          coalesce(reactions, '{"tuyet_pham":0,"dao_huu":0,"hong_tap":0,"cam_dong":0}'::jsonb),
+          array[${reactionKey}::text],
+          to_jsonb(coalesce((reactions ->> ${reactionKey})::bigint, 0) + 1),
+          true
+        )
+        where id = ${movieId}::uuid
+        returning reactions
+      `;
+      const raw = (rows[0] as { reactions?: unknown } | undefined)?.reactions;
+      if (raw) {
+        const normalized = normalizeReactions(raw);
+        current.reactions = {
+          tuyet_pham: Math.max(current.reactions.tuyet_pham, normalized.tuyet_pham),
+          dao_huu: Math.max(current.reactions.dao_huu, normalized.dao_huu),
+          hong_tap: Math.max(current.reactions.hong_tap, normalized.hong_tap),
+          cam_dong: Math.max(current.reactions.cam_dong, normalized.cam_dong),
+        };
+        fallback.statsByMovieId.set(movieId, current);
+        ttlCacheSet(`comm-stat:${movieId}`, current, 120);
+      }
+      return { reactions: current.reactions };
+    }
+
+    const { createClient } = await import("@/lib/supabase/server");
     const client = await createClient();
     const { data: rpcReactions, error: rpcError } = await client.rpc("increment_movie_reaction", {
       target_movie_id: movieId,
@@ -276,26 +313,10 @@ export async function incrementMovieReactionAction(
         cam_dong: Math.max(current.reactions.cam_dong, normalized.cam_dong),
       };
       fallback.statsByMovieId.set(movieId, current);
-      ttlCacheSet(`comm-stat:${movieId}`, current, 60);
-      return { reactions: current.reactions };
-    }
-
-    const { data: row } = await client
-      .from("movies")
-      .select("reactions")
-      .eq("id", movieId)
-      .maybeSingle();
-
-    if (row) {
-      const existing = normalizeReactions((row as { reactions?: unknown }).reactions);
-      existing[reactionKey] += 1;
-      await client.from("movies").update({ reactions: existing }).eq("id", movieId);
-      current.reactions = existing;
-      fallback.statsByMovieId.set(movieId, current);
-      ttlCacheSet(`comm-stat:${movieId}`, current, 60);
+      ttlCacheSet(`comm-stat:${movieId}`, current, 120);
     }
   } catch {
-    // Graceful fallback: giữ nguyên dữ liệu trong bộ nhớ nếu DB chưa có cột reactions.
+    // Graceful fallback
   }
 
   return { reactions: current.reactions };
@@ -303,7 +324,6 @@ export async function incrementMovieReactionAction(
 
 /**
  * Gửi báo cáo lỗi tập phim / link hỏng từ người xem.
- * Luôn lưu vào bộ nhớ đệm VÀ thử ghi vào bảng `broken_reports` trên Supabase.
  */
 export async function reportBrokenEpisodeAction(input: {
   movieId: string;
@@ -331,7 +351,6 @@ export async function reportBrokenEpisodeAction(input: {
     createdAt: new Date().toISOString(),
   };
 
-  // Tránh trùng lặp liên tiếp cùng 1 tập trong danh sách chờ xử lý
   const existsInMem = fallback.brokenReports.some(
     (r) =>
       r.episodeId === report.episodeId &&
@@ -346,22 +365,45 @@ export async function reportBrokenEpisodeAction(input: {
   }
 
   if (!isDemoMode && isUuid(input.movieId) && isUuid(input.episodeId)) {
+    const mode = getDataMode();
     try {
-      const client = await createClient();
-      await client.from("broken_reports").insert({
-        movie_id: input.movieId,
-        episode_id: input.episodeId,
-        movie_slug: input.movieSlug,
-        movie_title: input.movieTitle,
-        episode_slug: input.episodeSlug,
-        episode_title: input.episodeTitle,
-        server_label: report.serverLabel,
-        note: report.note,
-        status: "pending",
-      });
+      if (mode === "postgres") {
+        const { getSql } = await import("@/lib/db/neon");
+        const sql = getSql();
+        await sql`
+          insert into public.broken_reports (
+            movie_id, episode_id, movie_slug, movie_title,
+            episode_slug, episode_title, server_label, note, status
+          )
+          values (
+            ${input.movieId}::uuid,
+            ${input.episodeId}::uuid,
+            ${input.movieSlug},
+            ${input.movieTitle},
+            ${input.episodeSlug},
+            ${input.episodeTitle},
+            ${report.serverLabel},
+            ${report.note},
+            'pending'
+          )
+        `;
+      } else {
+        const { createClient } = await import("@/lib/supabase/server");
+        const client = await createClient();
+        await client.from("broken_reports").insert({
+          movie_id: input.movieId,
+          episode_id: input.episodeId,
+          movie_slug: input.movieSlug,
+          movie_title: input.movieTitle,
+          episode_slug: input.episodeSlug,
+          episode_title: input.episodeTitle,
+          server_label: report.serverLabel,
+          note: report.note,
+          status: "pending",
+        });
+      }
     } catch {
-      // Graceful fallback: bảng broken_reports chưa được tạo trên Supabase,
-      // dữ liệu vẫn được lưu trong bộ nhớ server để hiển thị trên Admin Dashboard.
+      // Graceful fallback
     }
   }
 
@@ -386,48 +428,67 @@ export async function listBrokenReportsForAdmin(): Promise<BrokenEpisodeReport[]
   }
 
   if (!isDemoMode) {
+    const mode = getDataMode();
     try {
-      const client = await createClient();
-      const { data, error } = await client
-        .from("broken_reports")
-        .select(
-          "id, movie_id, episode_id, movie_slug, movie_title, episode_slug, episode_title, server_label, note, status, created_at",
-        )
-        .eq("status", "pending")
-        .order("created_at", { ascending: false })
-        .limit(30);
+      let rows: Array<{
+        id: string;
+        movie_id: string;
+        episode_id: string;
+        movie_slug: string;
+        movie_title: string;
+        episode_slug: string;
+        episode_title: string;
+        server_label: string | null;
+        note: string | null;
+        status: "pending" | "resolved";
+        created_at: Date | string;
+      }> = [];
 
-      if (!error && Array.isArray(data)) {
-        for (const row of data as unknown as Array<{
-          id: string;
-          movie_id: string;
-          episode_id: string;
-          movie_slug: string;
-          movie_title: string;
-          episode_slug: string;
-          episode_title: string;
-          server_label: string | null;
-          note: string | null;
-          status: "pending" | "resolved";
-          created_at: string;
-        }>) {
-          combined.set(`${row.episode_id}-${row.server_label ?? ""}`, {
-            id: row.id,
-            movieId: row.movie_id,
-            episodeId: row.episode_id,
-            movieSlug: row.movie_slug,
-            movieTitle: row.movie_title,
-            episodeSlug: row.episode_slug,
-            episodeTitle: row.episode_title,
-            serverLabel: row.server_label,
-            note: row.note,
-            status: row.status,
-            createdAt: row.created_at,
-          });
+      if (mode === "postgres") {
+        const { queryRows } = await import("@/lib/db/neon");
+        rows = await queryRows(
+          `select id, movie_id, episode_id, movie_slug, movie_title, episode_slug,
+                  episode_title, server_label, note, status, created_at
+           from public.broken_reports
+           where status = 'pending'
+           order by created_at desc
+           limit 30`,
+        );
+      } else {
+        const { createClient } = await import("@/lib/supabase/server");
+        const client = await createClient();
+        const { data, error } = await client
+          .from("broken_reports")
+          .select(
+            "id, movie_id, episode_id, movie_slug, movie_title, episode_slug, episode_title, server_label, note, status, created_at",
+          )
+          .eq("status", "pending")
+          .order("created_at", { ascending: false })
+          .limit(30);
+        if (!error && Array.isArray(data)) {
+          rows = data as unknown as typeof rows;
         }
       }
+
+      for (const row of rows) {
+        const createdAt =
+          row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at);
+        combined.set(`${row.episode_id}-${row.server_label ?? ""}`, {
+          id: row.id,
+          movieId: row.movie_id,
+          episodeId: row.episode_id,
+          movieSlug: row.movie_slug,
+          movieTitle: row.movie_title,
+          episodeSlug: row.episode_slug,
+          episodeTitle: row.episode_title,
+          serverLabel: row.server_label,
+          note: row.note,
+          status: row.status,
+          createdAt,
+        });
+      }
     } catch {
-      // Graceful fallback khi bảng broken_reports chưa tồn tại.
+      // Graceful fallback
     }
   }
 
@@ -451,15 +512,27 @@ export async function resolveBrokenReportAction(formData: FormData): Promise<voi
   }
 
   if (!isDemoMode) {
+    const mode = getDataMode();
     try {
-      const client = await createClient();
-      if (isUuid(id)) {
-        await client.from("broken_reports").update({ status: "resolved" }).eq("id", id);
-      } else if (isUuid(episodeId)) {
-        await client
-          .from("broken_reports")
-          .update({ status: "resolved" })
-          .eq("episode_id", episodeId);
+      if (mode === "postgres") {
+        const { getSql } = await import("@/lib/db/neon");
+        const sql = getSql();
+        if (isUuid(id)) {
+          await sql`update public.broken_reports set status = 'resolved' where id = ${id}::uuid`;
+        } else if (isUuid(episodeId)) {
+          await sql`update public.broken_reports set status = 'resolved' where episode_id = ${episodeId}::uuid`;
+        }
+      } else {
+        const { createClient } = await import("@/lib/supabase/server");
+        const client = await createClient();
+        if (isUuid(id)) {
+          await client.from("broken_reports").update({ status: "resolved" }).eq("id", id);
+        } else if (isUuid(episodeId)) {
+          await client
+            .from("broken_reports")
+            .update({ status: "resolved" })
+            .eq("episode_id", episodeId);
+        }
       }
     } catch {
       // Ignore DB error if table does not exist yet.

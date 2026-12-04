@@ -2,36 +2,40 @@ import { type NextRequest, NextResponse } from "next/server";
 import { createServerClient } from "@supabase/ssr";
 
 /**
- * Refreshes the Supabase session cookie so that Server Components and Server
- * Actions always see a valid session.
- *
- * The admin area is additionally protected inside the layout and in every
- * Server Action - this middleware only maintains the session.
- *
- * PERFORMANCE: `supabase.auth.getUser()` makes a network round-trip to the Auth
- * server (~65-320ms measured from Vietnam). Running it on *every* request meant
- * anonymous visitors - the vast majority of traffic - paid that cost on every
- * page view, for a session they do not have.
- *
- * The session lives in a cookie whose name starts with `sb-` and ends with
- * `-auth-token`. When that cookie is absent there is nothing to refresh, so we
- * return immediately. Only requests that actually carry a session pay the
- * round-trip.
+ * Middleware cực nhẹ:
+ *  - Khi chạy trên Vercel / Neon Postgres (`DATABASE_URL`): Phiên Admin dùng cookie
+ *    JWT ký HMAC (`gp_admin_session`) tự xác thực 0ms ở Server Component, nên
+ *    Middleware đi thẳng `NextResponse.next()` ngay lập tức với độ trễ = 0ms!
+ *  - Chỉ khi đang chạy chế độ Supabase cũ VÀ request thực sự mang cookie `sb-*-auth-token`
+ *    thì mới làm mới token Supabase.
  */
-
-/** Supabase stores the session in `sb-<project-ref>-auth-token` (possibly chunked). */
-function hasSessionCookie(request: NextRequest): boolean {
+function hasSupabaseSessionCookie(request: NextRequest): boolean {
   return request.cookies
     .getAll()
     .some(({ name }) => name.startsWith("sb-") && name.includes("auth-token"));
 }
 
+function hasPostgresEnv(): boolean {
+  return Boolean(
+    process.env.NEON_DATABASE_URL?.trim() ||
+      process.env.NEON_POSTGRES_URL?.trim() ||
+      process.env.DATABASE_URL_POOLED?.trim() ||
+      process.env.DATABASE_URL?.trim() ||
+      process.env.POSTGRES_URL?.trim(),
+  );
+}
+
 export async function middleware(request: NextRequest) {
+  // Chế độ Vercel / Neon Postgres: 0ms overhead cho cả khách xem phim lẫn Admin!
+  if (hasPostgresEnv()) {
+    return NextResponse.next({ request });
+  }
+
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
-  // Demo mode, or a visitor with no session: nothing to refresh.
-  if (!url || !anonKey || !hasSessionCookie(request)) {
+  // Demo mode, hoặc khách vãng lai không có phiên Supabase: trả về ngay lập tức.
+  if (!url || !anonKey || !hasSupabaseSessionCookie(request)) {
     return NextResponse.next({ request });
   }
 
@@ -54,7 +58,6 @@ export async function middleware(request: NextRequest) {
     },
   });
 
-  // `getUser()` revalidates the JWT against the Auth server.
   await supabase.auth.getUser();
 
   return response;

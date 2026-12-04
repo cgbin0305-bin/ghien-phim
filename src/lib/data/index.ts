@@ -2,14 +2,11 @@ import "server-only";
 import { cache } from "react";
 import type { DataStore } from "@/lib/data/types";
 import { createDemoStore } from "@/lib/data/demo-store";
-import { hasSupabaseConfig } from "@/lib/env";
+import { getDataMode } from "@/lib/env";
 
-/**
- * Demo stores are cached per server process. The Supabase store is created per
- * request so that it always carries the caller's cookies (and therefore their
- * RLS context).
- */
 let demoStore: DataStore | null = null;
+let cachedPublicPostgresStore: DataStore | null = null;
+let cachedAdminPostgresStore: DataStore | null = null;
 
 // Xoá instance cũ trên globalThis (nếu có từ phiên HMR trước) để tránh giữ closure cũ
 const globalStore = globalThis as typeof globalThis & {
@@ -18,10 +15,24 @@ const globalStore = globalThis as typeof globalThis & {
 delete globalStore.__gheienPhimPublicStore;
 
 export async function getStore(): Promise<DataStore> {
-  if (!hasSupabaseConfig) {
+  const mode = getDataMode();
+
+  if (mode === "demo") {
     if (!demoStore) demoStore = createDemoStore();
     return demoStore;
   }
+
+  if (mode === "postgres") {
+    if (!cachedAdminPostgresStore) {
+      const [{ getNeonStore }, { createCachedAdminStore }] = await Promise.all([
+        import("@/lib/data/neon-store"),
+        import("@/lib/data/admin-cache"),
+      ]);
+      cachedAdminPostgresStore = createCachedAdminStore(getNeonStore());
+    }
+    return cachedAdminPostgresStore;
+  }
+
   const [{ getSupabaseStore }, { createCachedAdminStore }] = await Promise.all([
     import("@/lib/data/supabase-store"),
     import("@/lib/data/admin-cache"),
@@ -31,28 +42,36 @@ export async function getStore(): Promise<DataStore> {
 }
 
 /**
- * Returns a store with write access removed. Used on public pages so that a
- * stray Server Action cannot accidentally mutate data through the public
- * data layer.
+ * Returns a store for read-only contexts.
  */
 export async function getReadOnlyStore(): Promise<DataStore> {
-  return getStore();
+  return getPublicStore();
 }
 
 /**
- * Store for pages that only read published, public content.
+ * Store cho toàn bộ các trang công khai (`/`, `/phim`, `/phim/[slug]`, `/xem/...`, `/lich-chieu`, `/bai-viet`).
  *
- * It uses the anonymous client, which never reads cookies. That keeps those
- * routes eligible for static rendering and ISR (`export const revalidate`)
- * instead of being forced into dynamic rendering on every request.
- *
- * IMPORTANT: never use this store for admin pages or Server Actions - those
- * need the caller's session so that RLS grants write access.
+ * - Không bao giờ đụng tới `cookies()` nên giữ nguyên khả năng Static / ISR của Next.js.
+ * - Khi dùng Vercel / Neon Postgres (`mode === "postgres"`), kết hợp truy vấn SQL 1-vòng
+ *   cùng cache 2 tầng (RAM SWR 0ms + Vercel Data Cache toàn cầu).
  */
 export const getPublicStore = cache(async function getPublicStore(): Promise<DataStore> {
-  if (!hasSupabaseConfig) {
+  const mode = getDataMode();
+
+  if (mode === "demo") {
     if (!demoStore) demoStore = createDemoStore();
     return demoStore;
+  }
+
+  if (mode === "postgres") {
+    if (!cachedPublicPostgresStore) {
+      const [{ getNeonStore }, { createCachedPublicStore }] = await Promise.all([
+        import("@/lib/data/neon-store"),
+        import("@/lib/data/cached-public-store"),
+      ]);
+      cachedPublicPostgresStore = createCachedPublicStore(getNeonStore());
+    }
+    return cachedPublicPostgresStore;
   }
 
   const { getPublicSupabaseStore } = await import("@/lib/data/supabase-store");
