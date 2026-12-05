@@ -56,7 +56,7 @@ function resolvePreset(raw: FormDataEntryValue | null): ImageUploadPreset {
   return "backdrop";
 }
 
-function useVercelBlob(): boolean {
+function isVercelBlobEnabled(): boolean {
   return Boolean(process.env.BLOB_READ_WRITE_TOKEN?.trim());
 }
 
@@ -107,7 +107,7 @@ async function compressImageByPreset(
  * tự động resize & nén WebP tối ưu dung lượng trước khi lưu.
  */
 export async function uploadImageAction(formData: FormData): Promise<UploadImageResult> {
-  if (isDemoMode && !useVercelBlob()) {
+  if (isDemoMode && !isVercelBlobEnabled()) {
     return {
       error:
         "Chưa cấu hình Vercel Blob (`BLOB_READ_WRITE_TOKEN`). Hãy kết nối Blob Store trên Vercel để tải ảnh lên.",
@@ -155,7 +155,7 @@ export async function uploadImageAction(formData: FormData): Promise<UploadImage
     const sizeKb = Math.max(1, Math.round(fileBuffer.length / 1024));
     const fileName = `${preset}-${safeBase || "image"}-${Date.now()}.${extension}`;
 
-    if (useVercelBlob()) {
+    if (isVercelBlobEnabled()) {
       const blob = await put(`media/${fileName}`, fileBuffer, {
         access: "public",
         contentType,
